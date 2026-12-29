@@ -4,12 +4,10 @@
   "logo": "https://files.catbox.moe/o7qrmz.jpg",
   "keywords": ["𝐀𝐇𝐌𝐄𝐃-𝐁𝚶𝐓", "𝐀𝐇𝐌𝐄𝐃-𝐌𝐃"],
   "success_url": "/",
-  "stack": "container",
-  
   "env": {
     "MONGODB_URL": {
-      "description": "MongoDB connection string for database storage",
-      "required": false
+      "description": "MongoDB connection string (mongodb+srv://...)",
+      "required": true
     },
     "DB_NAME": {
       "description": "Database name for MongoDB (default: jawadmd-x0)",

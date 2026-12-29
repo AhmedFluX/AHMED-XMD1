@@ -1,8 +1,10 @@
-FROM node:20
+FROM node:22
 
 # Install required packages
 RUN apt-get update && \
-    apt-get install -y ffmpeg imagemagick webp && \
+    apt-get install -y ffmpeg imagemagick webp curl && \
+    curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o /usr/local/bin/yt-dlp && \
+    chmod +x /usr/local/bin/yt-dlp && \
     rm -rf /var/lib/apt/lists/*
 
 # Set working directory (fix here 👇)
