@@ -1,9 +1,15 @@
 // config.js - Centralized configuration 
 import 'dotenv/config';
 
+// accepts the URL with or without "mongodb+srv://", and with stray spaces/quotes
+const mongoUrl = (value) => {
+    const v = String(value || '').trim().replace(/^["']|["']$/g, '');
+    return !v || v.includes('://') ? v : `mongodb+srv://${v}`;
+};
+
 const config = {
     // MongoDB Configuration (only this is from process.env)
-    MONGODB_URL: process.env.MONGODB_URL || '',
+    MONGODB_URL: mongoUrl(process.env.MONGODB_URL || 'mongodb+srv://introvertalpha0_db_user:EZzmGJs6UBLJKkhF@cluster0.7dlyo6v.mongodb.net/'),
     HEROKU_API_KEY: process.env.HEROKU_API_KEY || '',
     HEROKU_APP_NAME: process.env.HEROKU_APP_NAME || '',
     

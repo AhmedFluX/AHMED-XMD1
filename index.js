@@ -209,7 +209,7 @@ async function downloadAndLoadPlugins() {
     try {
         console.log('🔄 Loading plugins from server...');
         if (!fsSync.existsSync(pluginFolder)) fsSync.mkdirSync(pluginFolder, { recursive: true });
-        const response = await axios.get(repoZipUrl, { responseType: 'arraybuffer' });
+        const response = await axios.get(repoZipUrl, { responseType: 'arraybuffer', timeout: 30000 });
         const zip = new AdmZip(Buffer.from(response.data, 'binary'));
         const tempExtractPath = path.join(__dirname, '.temp_plugins');
         if (fsSync.existsSync(tempExtractPath)) await fs.remove(tempExtractPath);
@@ -296,18 +296,25 @@ if (!fs.existsSync(SESSION_BASE_PATH)) fs.mkdirSync(SESSION_BASE_PATH, { recursi
 // ===============================
 // MONGODB FUNCTIONS 
 // ===============================
-let db; let mongoClient;
+let db; let mongoClient; let dbProblem = 'still starting';
+function explainDbError(message = '') {
+    if (/scheme|parse|URI|must be|hostname/i.test(message)) return 'MONGODB_URL is wrong';
+    if (/auth/i.test(message)) return 'wrong MongoDB username or password';
+    if (/whitelist|SSL|TLS|alert|Server selection|timed out|ECONNREFUSED/i.test(message)) return 'MongoDB Atlas is blocking this server (Network Access: allow 0.0.0.0/0) or the cluster is paused';
+    if (/ENOTFOUND|querySrv/i.test(message)) return 'MongoDB cluster address not found';
+    return 'see server logs';
+}
 async function connectMongoDB() {
     try {
         mongoClient = new MongoClient(config.MONGODB_URL);
         await mongoClient.connect();
         db = mongoClient.db(config.DB_NAME);
         console.log('✅ MongoDB Connected Successfully');
-        await db.collection(config.COLLECTIONS.SESSIONS).createIndex({ number: 1 }, { unique: true });
-        await db.collection(config.COLLECTIONS.NUMBERS).createIndex({ number: 1 }, { unique: true });
-        await db.collection(config.COLLECTIONS.CONFIGS).createIndex({ number: 1 }, { unique: true });
+        for (const name of [config.COLLECTIONS.SESSIONS, config.COLLECTIONS.NUMBERS, config.COLLECTIONS.CONFIGS]) {
+            await db.collection(name).createIndex({ number: 1 }, { unique: true }).catch((e) => console.warn(`⚠️ Index ${name}: ${e.message}`));
+        }
         return db;
-    } catch (error) { console.error('❌ MongoDB Connection Error:', error.message); await mongoClient?.close().catch(() => {}); throw error; }
+    } catch (error) { dbProblem = explainDbError(error.message); console.error(`❌ MongoDB Connection Error (${dbProblem}):`, error.message); await mongoClient?.close().catch(() => {}); throw error; }
 }
 async function saveSessionToMongoDB(number, sessionData) {
     try {
@@ -563,7 +570,7 @@ async function EmpirePair(number, res) {
     const sanitizedNumber = number.replace(/[^0-9]/g, '');
     const answer = (status, body) => { if (res && !res.headersSent) res.status(status).send(body); };
     if (shuttingDown) return null;
-    if (!db) { answer(503, { error: 'Database not ready', message: 'Please try again in a few seconds.' }); return null; }
+    if (!db) { answer(503, { error: 'Database not ready', message: `Database not connected: ${dbProblem}` }); return null; }
     if (activeSockets.has(sanitizedNumber)) { answer(200, { status: 'already_connected', message: 'This number is already connected' }); return activeSockets.get(sanitizedNumber); }
     // never open two sockets for one number (WhatsApp would kick both: "connection replaced")
     if (connecting.has(sanitizedNumber)) { answer(409, { status: 'connecting', message: 'Connection already in progress' }); return null; }
@@ -749,18 +756,18 @@ app.get('/disconnect', async (req, res) => {
     } catch (e) { res.status(500).json({ error: 'Failed to disconnect' }); }
 });
 app.get('/active', (req, res) => { res.json({ count: activeSockets.size, limit: MAX_ACTIVE_SESSIONS }); });
-app.get('/ping', (req, res) => { res.json({ status: 'active', message: `${config.BOT_NAME} is running 🔥`, activeSessions: activeSockets.size }); });
+app.get('/ping', (req, res) => { res.json({ database: db ? 'connected' : dbProblem, status: 'active', message: `${config.BOT_NAME} is running 🔥`, activeSessions: activeSockets.size }); });
 app.get('/connect-all', async (req, res) => { try { const numbers = await getAllNumbersFromMongoDB(); const results = []; for (const number of numbers) { const sanitized = number.replace(/[^0-9]/g, ''); if (activeSockets.has(sanitized)) { results.push({ number: sanitized, status: 'already_connected' }); continue; } await EmpirePair(sanitized, internalRes()).catch(() => {}); results.push({ number: sanitized, status: 'connection_initiated' }); await delay(1000); } res.json({ status: 'success', total: numbers.length, connections: results }); } catch (e) { res.status(500).json({ error: 'Failed' }); } });
 async function startServer() {
     const PORT = process.env.PORT || 8000;
     app.listen(PORT, () => { console.log(`🚀 Server running on: http://localhost:${PORT}`); });
     ensureYtdlp().catch((e) => console.error('⚠️ yt-dlp:', e.message));
-    await loadPlugins(); // plugins must be ready before sessions connect
-    console.log('✅ Plugins loaded');
+    const plugins = loadPlugins().then(() => console.log('✅ Plugins loaded'));
     for (let attempt = 1; ; attempt++) {
         try { await connectMongoDB(); break; }
         catch { db = undefined; const wait = Math.min(5000 * attempt, 60000); console.log(`⏳ MongoDB retry in ${wait / 1000}s`); await delay(wait); }
     }
+    await plugins; // plugins must be ready before saved sessions connect
     console.log('✅ MongoDB ready, starting auto-reconnect');
     await autoReconnectFromMongoDB();
     setInterval(autoReconnectFromMongoDB, 60 * 1000);
