@@ -19,3 +19,11 @@ HEROKU_API_KEY + HEROKU_APP_NAME (.restart .shutdown .dyno)
 ## Kaam nahi karte
 Google commands (gauth, backup, gupload, reminder, task), ytlogin, bing, dale, update,
 AI photo effects (sirf sketch, pencil, color, dark, enhance, cartoon chalte hain)
+
+## Update 2
+- PREFIX=null ab "no prefix" hai (pehle bot jawab dena band kar deta tha)
+- External (require wale) plugins chalte hain: lib/external.js
+- on: text/image/video/audio/sticker handlers add
+- audix/play yt-dlp par; YouTube block ho to SoundCloud se try
+- Fun, 18+ aur SMS bomber commands hata diye; toote hue plugins (dla, tenor, libro, Al, birthday) nikal diye
+- PLUGINS repo ka poora `plugins/` folder naye pack se replace karein

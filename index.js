@@ -28,6 +28,8 @@ import { useMongoAuthState, deleteAuth, deleteAllAuth, flushAuth } from "./lib/m
 import { attachPluginFeatures } from "./lib/lev/watchers.js";
 import { forget as forgetPluginData } from "./lib/lev/store.js";
 import { ensureYtdlp } from "./lib/ytdlp.js";
+import { getPrefix, matchPrefix } from "./lib/prefix.js";
+import { runExternal, isCommonJs } from "./lib/external.js";
 const express = (__dep0.default ?? __dep0);
 const fs = (__dep1.default ?? __dep1);
 const fsSync = (__dep2.default ?? __dep2);
@@ -266,7 +268,7 @@ async function loadPlugins() {
         if (fsSync.existsSync(pluginFolder)) {
             const pluginFiles = fs.readdirSync(pluginFolder).filter(file => file.endsWith('.js') && fs.statSync(path.join(pluginFolder, file)).isFile());
             for (const plugin of pluginFiles) {
-                try { await import(pathToFileURL(path.join(pluginFolder, plugin)).href); } catch (err) { console.error(`❌ Error loading plugin ${plugin}:`, err.message); }
+                try { const file = path.join(pluginFolder, plugin); const code = await fs.readFile(file, 'utf8'); if (isCommonJs(code)) await runExternal(code, file); else await import(pathToFileURL(file).href); } catch (err) { console.error(`❌ Error loading plugin ${plugin}:`, err.message); }
             }
         }
     } catch (err) { console.error('[ ❌ ] Error loading', { Error: err.message }); }
@@ -410,10 +412,13 @@ function setupMessageHandlers(conn, number, userConfig) {
             const isReact = m.message && m.message.reactionMessage ? true : false;
             const quoted = type == 'extendedTextMessage' && mek.message.extendedTextMessage.contextInfo != null ? mek.message.extendedTextMessage.contextInfo.quotedMessage || [] : [];
             const body = (type === 'conversation') ? mek.message.conversation : (type === 'extendedTextMessage') ? mek.message.extendedTextMessage.text : (type == 'imageMessage') && mek.message.imageMessage.caption ? mek.message.imageMessage.caption : (type == 'videoMessage') && mek.message.videoMessage.caption ? mek.message.videoMessage.caption : '';
-            const prefix = userConfig.PREFIX || '.';
-            const isCmd = body && body.startsWith(prefix);
-            const command = isCmd ? body.slice(prefix.length).trim().split(' ').shift().toLowerCase() : '';
-            const args = body ? body.trim().split(/ +/).slice(1) : [];
+            const prefix = matchPrefix(body || '', getPrefix(userConfig));
+            const stripped = body && prefix !== null ? body.slice(prefix.length).trim() : '';
+            const command = stripped.split(/\s+/)[0].toLowerCase();
+            const findCommand = (n) => events.commands.find((c) => c.pattern === n) || events.commands.find((c) => c.alias && c.alias.includes(n));
+            // without a prefix only real command words count, and never the bot's own replies
+            const isCmd = !!command && (prefix !== '' || (!!findCommand(command) && !(mek.key.fromMe && mekArray.type !== 'notify')));
+            const args = stripped ? stripped.split(/ +/).slice(1) : [];
             const q = args.join(' ');
             const text = args.join(' ');
             const isGroup = from.endsWith('@g.us');
@@ -519,13 +524,15 @@ function setupMessageHandlers(conn, number, userConfig) {
             if (!isRealOwner && userConfig.MODE === "private") return;
             if (!isRealOwner && isGroup && userConfig.MODE === "inbox") return;
             if (!isRealOwner && !isGroup && userConfig.MODE === "groups") return;
-            const context = { from, quoted, body, isCmd, command: command, args: body ? body.trim().split(/ +/).slice(1) : [], q: body ? body.trim().split(/ +/).slice(1).join(' ') : '', text: body ? body.trim().split(/ +/).slice(1).join(' ') : '', isGroup, sender, senderNumber, botNumber2, botNumber, pushname, isMe, isCreator, isRealOwner, groupName, participants, groupAdmins, isBotAdmins, isAdmins, reply, react, userConfig, sanitizedNumber: number, updateUserConfig: async (num, cfg) => { await updateUserConfig(num, cfg); conn.userConfig = cfg; } };
+            const context = { from, quoted, body, isCmd, command: command, args, q: args.join(' '), text: args.join(' '), prefix: prefix ?? getPrefix(userConfig), isOwner: isRealOwner, isAdmin: isAdmins, isBotAdmin: isBotAdmins, l: console.log, get groupMetadata() { return { subject: groupName, participants }; }, isGroup, sender, senderNumber, botNumber2, botNumber, pushname, isMe, isCreator, isRealOwner, groupName, participants, groupAdmins, isBotAdmins, isAdmins, reply, react, userConfig, sanitizedNumber: number, updateUserConfig: async (num, cfg) => { await updateUserConfig(num, cfg); conn.userConfig = cfg; } };
             if (isCmd) {
-                const cmdName = body.slice(prefix.length).trim().split(' ')[0].toLowerCase();
-                const cmd = events.commands.find((cmd) => cmd.pattern === cmdName) || events.commands.find((cmd) => cmd.alias && cmd.alias.includes(cmdName));
-                if (cmd) { try { if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {}); await cmd.function(conn, mek, m, context); } catch (e) { try { await reply(`⚠️ Error: ${e.message || 'Command failed'}`); } catch (replyErr) {} } }
+                const cmd = findCommand(command);
+                if (cmd) { try { if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {}); await cmd.function(conn, mek, m, context); } catch (e) { console.error(`command ${command}:`, e); reply(`⚠️ Error: ${e.message || 'Command failed'}`); } }
             }
-            for (const command of events.commands) { if (body && command.on === "body") { try { await command.function(conn, mek, m, context); } catch (e) {} } }
+            const kinds = { body: !!body, text: !!body, image: !!mek.message?.imageMessage, photo: !!mek.message?.imageMessage, video: !!mek.message?.videoMessage, audio: !!mek.message?.audioMessage, sticker: !!mek.message?.stickerMessage };
+            if (!mek.key.fromMe || mekArray.type === 'notify') {
+                for (const handler of events.commands) { if (handler.on && kinds[handler.on]) { try { await handler.function(conn, mek, m, context); } catch (e) { console.error(`on ${handler.on}:`, e.message); } } }
+            }
         } catch (error) {}
     });
 }
