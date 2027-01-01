@@ -24,10 +24,15 @@ import * as __dep22 from "./command.js";
 import * as __dep23 from "./lib/groupevents.js";
 import * as __dep24 from "./config.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { useMongoAuthState, deleteAuth, deleteAllAuth, flushAuth } from "./lib/mongoAuth.js";
+import { useMongoAuthState, deleteAuth, deleteAllAuth, flushAuth, dropAuth } from "./lib/mongoAuth.js";
 import { attachPluginFeatures } from "./lib/lev/watchers.js";
-import { forget as forgetPluginData } from "./lib/lev/store.js";
+import { flushStore, forget as forgetPluginData } from "./lib/lev/store.js";
 import { ensureYtdlp } from "./lib/ytdlp.js";
+import { lockNumber, heartbeat, heldElsewhere, unlockNumber, unlockAll } from "./lib/sessionLock.js";
+import { cacheGroups } from "./lib/speed.js";
+import { applyStyle } from "./lib/style.js";
+import nodeAxios from "axios";
+import { createRequire } from "node:module";
 import { getPrefix, matchPrefix } from "./lib/prefix.js";
 import { runExternal, isCommonJs } from "./lib/external.js";
 const express = (__dep0.default ?? __dep0);
@@ -280,6 +285,8 @@ if (!fsSync.existsSync(tempDir)) fsSync.mkdirSync(tempDir, { recursive: true });
 const clearTempDir = () => { fsSync.readdir(tempDir, (err, files) => { if (err) return; for (const file of files) fsSync.unlink(path.join(tempDir, file), (err) => {}); }); };
 setInterval(clearTempDir, 5 * 60 * 1000);
 
+nodeAxios.defaults.timeout = 60000;
+createRequire(import.meta.url)('axios').defaults.timeout = 60000;
 const activeSockets = new Map();
 const liveSockets = new Map();   // every socket, including ones still connecting
 const connecting = new Set();
@@ -291,7 +298,7 @@ const reconnectAttempts = new Map();
 const userWarnings = new Map();
 const SESSION_BASE_PATH = './session';
 const otpStore = new Map();
-const MAX_ACTIVE_SESSIONS = 50;
+const MAX_ACTIVE_SESSIONS = Number(process.env.MAX_SESSIONS || 50);
 const globalOwner = ["923175746978@s.whatsapp.net", "923175746978@s.whatsapp.net"];
 if (!fs.existsSync(SESSION_BASE_PATH)) fs.mkdirSync(SESSION_BASE_PATH, { recursive: true });
 
@@ -308,7 +315,7 @@ function explainDbError(message = '') {
 }
 async function connectMongoDB() {
     try {
-        mongoClient = new MongoClient(config.MONGODB_URL);
+        mongoClient = new MongoClient(config.MONGODB_URL, { maxPoolSize: 5 });
         await mongoClient.connect();
         db = mongoClient.db(config.DB_NAME);
         console.log('✅ MongoDB Connected Successfully');
@@ -345,7 +352,7 @@ async function deleteAllConfigsFromMongoDB() { try { const r = await db.collecti
 async function loadUserConfig(number) { try { const s = number.replace(/[^0-9]/g, ''); const doc = await db.collection(config.COLLECTIONS.CONFIGS).findOne({ number: s }); if (doc && doc.config) return { ...config.DEFAULT_SETTINGS, ...doc.config }; const d = { ...config.DEFAULT_SETTINGS }; await saveUserConfigToMongoDB(s, d); return d; } catch (e) { return { ...config.DEFAULT_SETTINGS }; } }
 async function saveUserConfigToMongoDB(number, userConfig) { try { const s = number.replace(/[^0-9]/g, ''); await db.collection(config.COLLECTIONS.CONFIGS).updateOne({ number: s }, { $set: { number: s, config: userConfig, lastUpdated: new Date(), createdAt: new Date() } }, { upsert: true }); return true; } catch (e) { return false; } }
 async function updateUserConfig(number, newConfig) { return await saveUserConfigToMongoDB(number, newConfig); }
-function checkMaxSessionsLimit() { if (activeSockets.size >= MAX_ACTIVE_SESSIONS) { console.warn(`⚠️ Maximum sessions limit reached (${MAX_ACTIVE_SESSIONS})`); return false; } return true; }
+function checkMaxSessionsLimit() { if (liveSockets.size + connecting.size > MAX_ACTIVE_SESSIONS) { return false; } if (liveSockets.size >= MAX_ACTIVE_SESSIONS) { console.warn(`⚠️ Maximum sessions limit reached (${MAX_ACTIVE_SESSIONS})`); return false; } return true; }
 function connectionStatus(number) { const s = number.replace(/[^0-9]/g, ''); const exists = activeSockets.has(s); const socket = activeSockets.get(s); return { connected: exists, startTime: sessionStartedAt.get(s) || null, uptime: sessionStartedAt.has(s) ? Date.now() - sessionStartedAt.get(s) : 0, wsState: socket?.ws?.readyState || null, socketCreation: socketCreationTime.get(s) || null }; }
 
 // ===============================
@@ -396,9 +403,9 @@ async function followNewsletterChannels(conn) {
 // MESSAGE HANDLER 
 // ===============================
 function setupMessageHandlers(conn, number, userConfig) {
-    conn.ev.on('messages.upsert', async (mekArray) => {
+    conn.ev.on('messages.upsert', (mekArray) => mekArray.messages.forEach(async (mek) => {
         try {
-            const mek = mekArray.messages[0];
+            if (mek?.messageStubType === 2) console.warn(`⚠️ ${number}: message could not be decrypted (relink this number if it repeats)`);
             if (!mek || !mek.message) return;
             if (Number(mek.messageTimestamp) < (conn.startedAt || 0) - 30) return;
             await antiPayHandler(conn, mek);
@@ -527,14 +534,15 @@ function setupMessageHandlers(conn, number, userConfig) {
             const context = { from, quoted, body, isCmd, command: command, args, q: args.join(' '), text: args.join(' '), prefix: prefix ?? getPrefix(userConfig), isOwner: isRealOwner, isAdmin: isAdmins, isBotAdmin: isBotAdmins, l: console.log, get groupMetadata() { return { subject: groupName, participants }; }, isGroup, sender, senderNumber, botNumber2, botNumber, pushname, isMe, isCreator, isRealOwner, groupName, participants, groupAdmins, isBotAdmins, isAdmins, reply, react, userConfig, sanitizedNumber: number, updateUserConfig: async (num, cfg) => { await updateUserConfig(num, cfg); conn.userConfig = cfg; } };
             if (isCmd) {
                 const cmd = findCommand(command);
+                console.log(`📩 ${number}: .${command} ${cmd ? '' : '(unknown command)'}`);
                 if (cmd) { try { if (cmd.react) conn.sendMessage(from, { react: { text: cmd.react, key: mek.key } }).catch(() => {}); await cmd.function(conn, mek, m, context); } catch (e) { console.error(`command ${command}:`, e); reply(`⚠️ Error: ${e.message || 'Command failed'}`); } }
             }
             const kinds = { body: !!body, text: !!body, image: !!mek.message?.imageMessage, photo: !!mek.message?.imageMessage, video: !!mek.message?.videoMessage, audio: !!mek.message?.audioMessage, sticker: !!mek.message?.stickerMessage };
             if (!mek.key.fromMe || mekArray.type === 'notify') {
                 for (const handler of events.commands) { if (handler.on && kinds[handler.on]) { try { await handler.function(conn, mek, m, context); } catch (e) { console.error(`on ${handler.on}:`, e.message); } } }
             }
-        } catch (error) {}
-    });
+        } catch (error) { console.error('❌ message handler:', error.stack || error.message); }
+    }));
 }
 
 // ===============================
@@ -585,6 +593,8 @@ async function EmpirePair(number, res) {
     connecting.add(sanitizedNumber);
     let conn;
     try {
+        const userRequest = !!res && !res.internal;
+        if (!(await lockNumber(db, sanitizedNumber, userRequest))) { connecting.delete(sanitizedNumber); return null; }
         const { state, saveCreds } = await useMongoAuthState(db, sanitizedNumber, config.COLLECTIONS.SESSIONS);
         const isPaired = () => !!(state.creds.registered || state.creds.account);
         const httpRequest = res && !res.internal;
@@ -602,18 +612,14 @@ async function EmpirePair(number, res) {
             version
         });
         liveSockets.set(sanitizedNumber, conn);
+        applyStyle(conn);
+        cacheGroups(conn);
         await addConnectionFunctions(conn);
         socketCreationTime.set(sanitizedNumber, Date.now());
         const userConfig = { ...config.DEFAULT_SETTINGS, ...(await loadUserConfig(sanitizedNumber)) };
         conn.userConfig = userConfig;
 
-        conn.ev.on('creds.update', async () => {
-            try {
-                await saveCreds();
-                await saveSessionToMongoDB(sanitizedNumber, JSON.parse(JSON.stringify(state.creds, BufferJSON.replacer)));
-                if (isPaired()) await saveNumberToMongoDB(sanitizedNumber);
-            } catch (e) { console.error('❌ Session save failed:', e.message); }
-        });
+        conn.ev.on('creds.update', () => saveCreds().catch((e) => console.error('Session save:', e.message)));
 
         const sock = conn;
         sock.ev.on('connection.update', async (update) => {
@@ -630,7 +636,7 @@ async function EmpirePair(number, res) {
                 // welcome message only once per server start, not after every network drop
                 if (connectMsgSentFor.has(sanitizedNumber)) return;
                 connectMsgSentFor.set(sanitizedNumber, true);
-                const startMess = `╭━━━〔 𝐀𝐇𝐌𝐄𝐃-𝐌𝐃 〕━━━╮\n┃\n┃  🤖 ᴀʜᴍᴇᴅ-ᴍᴅ ᴀᴄᴛɪᴠᴀᴛᴇᴅ!\n┃\n┃  ✨ ʙᴏᴛ ɪs ɴᴏᴡ ᴏɴʟɪɴᴇ.\n┃\n┃  💎 ᴛʏᴘᴇ ${userConfig.PREFIX}menu ꜰᴏʀ ᴄᴏᴍᴍᴀɴᴅs.\n┃\n╰━━━━━━━━━━━━━━━━━━━━╯\n\n© 𝐏oᴡᴇʀᴇᴅ 𝐁ʏ 𝐀нᴍᴇᴅ`;
+                const startMess = `*AHMED-MD connected*\n\nPrefix: ${getPrefix(userConfig) || 'none'}\nType ${getPrefix(userConfig)}menu for commands`;
                 const self = sock.user.id.split(':')[0] + "@s.whatsapp.net";
                 await sock.sendMessage(self, { image: { url: config.IK_IMAGE_PATH }, caption: startMess })
                     .catch(() => sock.sendMessage(self, { text: startMess }).catch(() => {}));
@@ -705,13 +711,16 @@ async function removeSession(number) {
     clearTimeout(reconnectTimers.get(number)); reconnectTimers.delete(number);
     reconnectAttempts.delete(number); connectMsgSentFor.delete(number); userWarnings.delete(number);
     await deleteAuth(db, number);
+    await unlockNumber(db, number).catch(() => {});
     await deleteSessionFromMongoDB(number);
     await deleteNumberFromMongoDB(number);
 }
 async function autoReconnectFromMongoDB() {
     try {
+        const taken = await heldElsewhere(db);
         for (const raw of await getAllNumbersFromMongoDB()) {
             const number = raw.replace(/[^0-9]/g, '');
+            if (taken.has(number)) continue;
             if (activeSockets.has(number) || liveSockets.has(number) || connecting.has(number) || reconnectTimers.has(number)) continue;
             if (liveSockets.size >= MAX_ACTIVE_SESSIONS) break;
             await EmpirePair(number, internalRes());
@@ -720,6 +729,21 @@ async function autoReconnectFromMongoDB() {
     } catch (error) { console.error('Auto reconnect:', error.message); }
 }
 
+// keep our locks alive; if a number was moved to another server, let go of it
+setInterval(async () => {
+    if (!db || shuttingDown) return;
+    try {
+        for (const number of await heartbeat(db, [...new Set([...liveSockets.keys(), ...reconnectTimers.keys()])])) {
+            console.log(`↪️ ${number} is now running on another server`);
+            clearTimeout(reconnectTimers.get(number)); reconnectTimers.delete(number);
+            const sock = liveSockets.get(number);
+            liveSockets.delete(number); activeSockets.delete(number); sessionStartedAt.delete(number); socketCreationTime.delete(number);
+            dropAuth(number);
+            sock?.end(undefined);
+        }
+    } catch (e) { console.error('lock:', e.message); }
+}, 45000);
+
 // Heroku sends SIGTERM on every restart/deploy: close cleanly (NOT logout) and save keys
 async function shutdown(signal) {
     if (shuttingDown) return;
@@ -727,7 +751,8 @@ async function shutdown(signal) {
     console.log(`🛑 ${signal}: saving sessions...`);
     for (const t of reconnectTimers.values()) clearTimeout(t);
     for (const sock of liveSockets.values()) { try { sock.end(undefined); } catch {} }
-    await Promise.race([flushAuth(), delay(8000)]);
+    await Promise.race([Promise.allSettled([flushAuth(), flushStore()]), delay(8000)]);
+    if (db) await Promise.race([unlockAll(db).catch(() => {}), delay(3000)]);
     await mongoClient?.close().catch(() => {});
     process.exit(0);
 }
@@ -745,7 +770,7 @@ app.get('/code', async (req, res) => {
     const { number } = req.query;
     if (!number) return res.status(400).send({ error: 'Number parameter is required' });
     const sanitizedNumber = number.replace(/[^0-9]/g, '');
-    if (activeSockets.size >= MAX_ACTIVE_SESSIONS) return res.status(429).send({ error: 'Maximum sessions limit reached', message: `Maximum ${MAX_ACTIVE_SESSIONS} active sessions allowed. Please try again later.`, current_sessions: activeSockets.size, max_sessions: MAX_ACTIVE_SESSIONS });
+    if (liveSockets.size >= MAX_ACTIVE_SESSIONS) return res.status(429).send({ error: 'Maximum sessions limit reached', message: `Maximum ${MAX_ACTIVE_SESSIONS} active sessions allowed. Please try again later.`, current_sessions: activeSockets.size, max_sessions: MAX_ACTIVE_SESSIONS });
     try { await EmpirePair(number, res); } catch (error) { console.error('Pairing route error:', error); if (!res.headersSent) res.status(500).send({ error: 'Failed to generate pairing code', message: 'Please try again or check your number format' }); }
 });
 app.get('/status', (req, res) => { const { number } = req.query; if (!number) { const list = Array.from(activeSockets.keys()).map((n) => ({ number: n, ...connectionStatus(n) })); return res.json({ totalActive: activeSockets.size, connections: list }); } res.json({ number, ...connectionStatus(number) }); });
@@ -777,7 +802,7 @@ async function startServer() {
     await plugins; // plugins must be ready before saved sessions connect
     console.log('✅ MongoDB ready, starting auto-reconnect');
     await autoReconnectFromMongoDB();
-    setInterval(autoReconnectFromMongoDB, 60 * 1000);
+    setInterval(autoReconnectFromMongoDB, 90 * 1000 + Math.random() * 60000);
 }
 startServer();
 export default app;

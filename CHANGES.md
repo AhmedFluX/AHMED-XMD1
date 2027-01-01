@@ -27,3 +27,10 @@ AI photo effects (sirf sketch, pencil, color, dark, enhance, cartoon chalte hain
 - audix/play yt-dlp par; YouTube block ho to SoundCloud se try
 - Fun, 18+ aur SMS bomber commands hata diye; toote hue plugins (dla, tenor, libro, Al, birthday) nikal diye
 - PLUGINS repo ka poora `plugins/` folder naye pack se replace karein
+
+## Update 3
+- Speed: signal keys memory cache se, database mein batches; group info cache; lock batched
+- Ek footer har message par; boxes aur small caps hata diye; naya simple menu
+- audix (aliases: play alexa song mp3 music ...) aur video (vid mp4 ytv ...) ek plugin: media-dl.js
+- Duplicate commands hata diye (AHMED wale), Levanter wale rakhe
+- apicheck (owner): dead websites wale plugins batata hai
