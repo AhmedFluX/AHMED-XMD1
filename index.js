@@ -29,7 +29,8 @@ import { attachPluginFeatures } from "./lib/lev/watchers.js";
 import { flushStore, forget as forgetPluginData } from "./lib/lev/store.js";
 import { ensureYtdlp } from "./lib/ytdlp.js";
 import { lockNumber, heartbeat, heldElsewhere, unlockNumber, unlockAll } from "./lib/sessionLock.js";
-import { cacheGroups } from "./lib/speed.js";
+import { cacheGroups, fastStart } from "./lib/speed.js";
+import { loadSettings } from "./lib/settings.js";
 import { applyStyle } from "./lib/style.js";
 import nodeAxios from "axios";
 import { createRequire } from "node:module";
@@ -551,6 +552,8 @@ function setupMessageHandlers(conn, number, userConfig) {
 async function addConnectionFunctions(conn) {
   conn.decodeJid = (jid) => { if (!jid) return jid; if (/:\d+@/gi.test(jid)) { let decode = jidDecode(jid) || {}; return (decode.user && decode.server && decode.user + "@" + decode.server) || jid; } else return jid; };
   conn.copyNForward = async (jid, message, forceForward = false, options = {}) => {
+    if (!message?.message) message = message?.fakeObj || message;
+    if (!message?.message) throw new Error('Kisi message ko reply karein');
     let vtype; if (options.readViewOnce) { message.message = message.message && message.message.ephemeralMessage && message.message.ephemeralMessage.message ? message.message.ephemeralMessage.message : message.message || undefined; vtype = Object.keys(message.message.viewOnceMessage.message)[0]; delete (message.message && message.message.ignore ? message.message.ignore : message.message || undefined); delete message.message.viewOnceMessage.message[vtype].viewOnce; message.message = { ...message.message.viewOnceMessage.message }; }
     let mtype = Object.keys(message.message)[0]; let content = await generateForwardMessageContent(message, forceForward); let ctype = Object.keys(content)[0]; let context = {}; if (mtype != "conversation") context = message.message[mtype].contextInfo; content[ctype].contextInfo = { ...context, ...content[ctype].contextInfo };
     const waMessage = await generateWAMessageFromContent(jid, content, options ? { ...content[ctype], ...options, ...(options.contextInfo ? { contextInfo: { ...content[ctype].contextInfo, ...options.contextInfo } } : {}) } : {});
@@ -590,6 +593,8 @@ async function EmpirePair(number, res) {
     // never open two sockets for one number (WhatsApp would kick both: "connection replaced")
     if (connecting.has(sanitizedNumber)) { answer(409, { status: 'connecting', message: 'Connection already in progress' }); return null; }
     if (!checkMaxSessionsLimit()) { answer(429, { error: 'Maximum sessions limit reached', message: `Maximum ${MAX_ACTIVE_SESSIONS} active sessions allowed.` }); return null; }
+    const stale = liveSockets.get(sanitizedNumber);
+    if (stale) { liveSockets.delete(sanitizedNumber); stale.end?.(undefined); dropAuth(sanitizedNumber); }
     connecting.add(sanitizedNumber);
     let conn;
     try {
@@ -609,11 +614,15 @@ async function EmpirePair(number, res) {
             browser: Browsers.windows('Chrome'),
             keepAliveIntervalMs: 25000,
             connectTimeoutMs: 60000,
-            version
+            version,
+            // do not wait for old history: answer as soon as we are online
+            shouldSyncHistoryMessage: () => false,
+            cachedGroupMetadata: async (jid) => (conn ? conn.groupMetadata(jid).catch(() => undefined) : undefined)
         });
         liveSockets.set(sanitizedNumber, conn);
         applyStyle(conn);
         cacheGroups(conn);
+        fastStart(conn);
         await addConnectionFunctions(conn);
         socketCreationTime.set(sanitizedNumber, Date.now());
         const userConfig = { ...config.DEFAULT_SETTINGS, ...(await loadUserConfig(sanitizedNumber)) };
@@ -718,14 +727,16 @@ async function removeSession(number) {
 async function autoReconnectFromMongoDB() {
     try {
         const taken = await heldElsewhere(db);
+        const batch = [];
         for (const raw of await getAllNumbersFromMongoDB()) {
             const number = raw.replace(/[^0-9]/g, '');
             if (taken.has(number)) continue;
             if (activeSockets.has(number) || liveSockets.has(number) || connecting.has(number) || reconnectTimers.has(number)) continue;
-            if (liveSockets.size >= MAX_ACTIVE_SESSIONS) break;
-            await EmpirePair(number, internalRes());
-            await delay(1000);
+            if (liveSockets.size + connecting.size >= MAX_ACTIVE_SESSIONS) break;
+            batch.push(EmpirePair(number, internalRes()).catch(() => {}));
+            if (batch.length >= 5) { await Promise.all(batch.splice(0)); await delay(500); }
         }
+        await Promise.all(batch);
     } catch (error) { console.error('Auto reconnect:', error.message); }
 }
 
@@ -800,6 +811,7 @@ async function startServer() {
         catch { db = undefined; const wait = Math.min(5000 * attempt, 60000); console.log(`⏳ MongoDB retry in ${wait / 1000}s`); await delay(wait); }
     }
     await plugins; // plugins must be ready before saved sessions connect
+    await loadSettings(db).catch((e) => console.error('settings:', e.message));
     console.log('✅ MongoDB ready, starting auto-reconnect');
     await autoReconnectFromMongoDB();
     setInterval(autoReconnectFromMongoDB, 90 * 1000 + Math.random() * 60000);

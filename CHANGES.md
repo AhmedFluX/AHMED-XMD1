@@ -34,3 +34,11 @@ AI photo effects (sirf sketch, pencil, color, dark, enhance, cartoon chalte hain
 - audix (aliases: play alexa song mp3 music ...) aur video (vid mp4 ytv ...) ek plugin: media-dl.js
 - Duplicate commands hata diye (AHMED wale), Levanter wale rakhe
 - apicheck (owner): dead websites wale plugins batata hai
+
+## Update 4 (final)
+- Royal diamond design
+- Connect hote hi jawab: history sync band, keys ek saath load, buffered messages foran release
+- gcss: ab group STATUS lagata hai (text/photo/video/audio). "gcss this" = sirf yahi group
+- pair: pehle apna server, phir baqi servers; asli wajah batata hai
+- video/audix: YouTube block par doosre players + backup APIs. Pakka hal: cookies.txt ko reply karke .ytcookies
+- External plugins: local require aur Baileys functions theek
